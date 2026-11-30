@@ -101,20 +101,26 @@ svc = {s["metadata"]["name"]: s for s in (kj("get", "svc", "-n", "beanie") or {}
 check("no Service in beanie is of type LoadBalancer or NodePort (one front door, not five)", bool(svc) and all(s["spec"].get("type", "ClusterIP") == "ClusterIP" for s in svc.values()))
 
 print("== The front door ==")
+sa = (kj("get", "sa", "aws-load-balancer-controller", "-n", "kube-system") or {})
+role_arn = sa.get("metadata", {}).get("annotations", {}).get("eks.amazonaws.com/role-arn", "")
+check("the controller's service account is tied to an IAM role (IRSA), not to the node's permissions", role_arn.endswith("/beanie-lbc-" + H), role_arn or "eksctl create iamserviceaccount ...")
+ctl = (kj("get", "deployment", "aws-load-balancer-controller", "-n", "kube-system") or {}).get("status", {})
+check("the AWS Load Balancer Controller is running (kube-system)", ctl.get("readyReplicas", 0) >= 1, "helm install aws-load-balancer-controller ...")
 ing = (kj("get", "ingress", "-n", "beanie") or {}).get("items", [])
-check("an Ingress with class nginx exists", len(ing) == 1 and ing[0]["spec"].get("ingressClassName") == "nginx")
+check("an Ingress with class alb exists", len(ing) == 1 and ing[0]["spec"].get("ingressClassName") == "alb")
 paths = [(p["path"], p["backend"]["service"]["name"], p["backend"]["service"]["port"].get("number")) for r in (ing[0]["spec"].get("rules", []) if ing else []) for p in r.get("http", {}).get("paths", [])]
 check("it routes /api to gateway:8000 and nothing else (no /metrics, /docs or /chaos on the internet)", paths == [("/api", "gateway", 8000)], str(paths))
-lbs = (kj("get", "svc", "-n", "ingress-nginx") or {}).get("items", [])
-lb = next((s for s in lbs if s["spec"].get("type") == "LoadBalancer"), None)
-host = (((lb or {}).get("status", {}).get("loadBalancer", {}).get("ingress") or [{}])[0]).get("hostname")
-check("the ingress controller has a load balancer address", bool(host), "helm install ingress-nginx ... ; wait a minute")
-elbs = 0
-for a in [x["LoadBalancerArn"] for x in (aws("elbv2", "describe-load-balancers") or {}).get("LoadBalancers", [])]:
-    td = (aws("elbv2", "describe-tags", "--resource-arns", a) or {}).get("TagDescriptions", [{}])[0].get("Tags", [])
-    if any(t["Key"] == "kubernetes.io/cluster/" + C for t in td):
-        elbs += 1
-check("exactly one AWS load balancer belongs to the cluster", elbs == 1, "found %d" % elbs)
+host = (((ing[0].get("status", {}).get("loadBalancer", {}).get("ingress") or [{}])[0]).get("hostname") if ing else None)
+check("the Ingress has an address (the controller built a load balancer)", bool(host), "kubectl logs -n kube-system deployment/aws-load-balancer-controller; wait a minute")
+mine = []
+for x in (aws("elbv2", "describe-load-balancers") or {}).get("LoadBalancers", []):
+    td = {t["Key"]: t["Value"] for t in ((aws("elbv2", "describe-tags", "--resource-arns", x["LoadBalancerArn"]) or {}).get("TagDescriptions") or [{}])[0].get("Tags", [])}
+    if td.get("elbv2.k8s.aws/cluster") == C:
+        mine.append((x, td))
+check("exactly one AWS load balancer belongs to the cluster", len(mine) == 1, "found %d" % len(mine))
+lb, lbtags = mine[0] if mine else ({}, {})
+check("it is an internet-facing Application Load Balancer", lb.get("Type") == "application" and lb.get("Scheme") == "internet-facing", "%s %s" % (lb.get("Type"), lb.get("Scheme")))
+check("it is tagged lab=eks-beanie-public and student=%s" % H, lbtags.get("lab") == "eks-beanie-public" and lbtags.get("student") == H, str(sorted(lbtags)))
 if host:
     base = "http://" + host
     end = time.time() + 240

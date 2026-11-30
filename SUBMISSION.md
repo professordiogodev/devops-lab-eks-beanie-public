@@ -36,31 +36,37 @@ Answer in your own words. Where a question asks for output, paste it in a code b
 
 <!-- replace this line with your answer -->
 
-### Q5. Paste `kubectl get ingress,svc -n ingress-nginx` and `curl -i http://<load balancer>/api/menu`. Count the hops from the internet to a gateway pod, and say which of them is a real AWS load balancer.
+### Q5. Paste `kubectl describe sa aws-load-balancer-controller -n kube-system` and the statement of the controller IAM policy that allows deleting a load balancer. How does the pod get its AWS permissions without any key, and what does the tag condition on that statement stop the controller from doing?
 
 **Your answer:**
 
 <!-- replace this line with your answer -->
 
-### Q6. Why is the `gateway` Service of type ClusterIP while the ingress controller has a LoadBalancer? What does it cost to give every service its own load balancer?
+### Q6. Paste `kubectl get ingress -n beanie` and `curl -i http://<load balancer>/api/menu`. Count the hops from the internet to a gateway pod, and say which of them is a real AWS load balancer and what you gave up by choosing `target-type: ip`.
 
 **Your answer:**
 
 <!-- replace this line with your answer -->
 
-### Q7. Teardown order matters: what happens if you delete the cluster before the ingress controller? Paste the output of `./verify-teardown.sh`.
+### Q7. Why is the `gateway` Service of type ClusterIP when the Ingress still ends up with a public load balancer? What does it cost to give every service its own load balancer?
 
 **Your answer:**
 
 <!-- replace this line with your answer -->
 
-### Q8. Paste the output of `./verify.sh`. It must end with **ALL CHECKS PASSED**.
+### Q8. Teardown order matters: what happens if you uninstall the controller before you delete the Ingress, or delete the cluster before either? Paste the output of `./verify-teardown.sh`.
 
 **Your answer:**
 
 <!-- replace this line with your answer -->
 
-### Q9. **Tear down.** Paste the output of `./verify-teardown.sh`. It must end with **TEARDOWN VERIFIED**.
+### Q9. Paste the output of `./verify.sh`. It must end with **ALL CHECKS PASSED**.
+
+**Your answer:**
+
+<!-- replace this line with your answer -->
+
+### Q10. **Tear down.** Paste the output of `./verify-teardown.sh`. It must end with **TEARDOWN VERIFIED**.
 
 **Your answer:**
 

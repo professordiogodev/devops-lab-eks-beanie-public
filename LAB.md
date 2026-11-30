@@ -18,10 +18,10 @@ Read the price list twice, because the second thing that makes this lab differen
 > - Define the cluster in a file (`cluster.yaml`) and create it with `eksctl`, without a NAT gateway
 > - Create an ECR repository, build the image for the right CPU architecture and push it
 > - Deploy Beanie with `kustomize`, changing the image in one place
-> - Install the NGINX ingress controller with Helm and publish **only the public API** through an Ingress
+> - Install the **AWS Load Balancer Controller** with Helm, give it AWS permissions through IRSA (no keys), and publish **only the public API** through an Ingress that becomes an Application Load Balancer
 > - Place an order from the internet, then tear everything down in the right order and prove it
 
-**Time:** 150-180 min (cluster creation alone is 15 min, deletion 10-15) | **Cost:** about 1 to 2 US dollars if you finish and tear down the same day | **You need:** an AWS administrator user, the AWS CLI v2, `eksctl`, `kubectl`, `helm`, Docker, git, curl and a terminal. Everything uses `us-east-1`.
+**Time:** 180-210 min (cluster creation alone is 15 min, deletion 10-15) | **Cost:** about 1 to 2 US dollars if you finish and tear down the same day | **You need:** an AWS administrator user, the AWS CLI v2, `eksctl`, `kubectl`, `helm`, Docker, git, curl and a terminal. Everything uses `us-east-1`.
 
 ---
 
@@ -100,35 +100,78 @@ kubectl apply -k k8s/
 kubectl get pods -n beanie -w
 ```
 
-`ingress.yaml` will fail to apply until the controller exists (Part 4). Order matters; read the error.
+`ingress.yaml` applies without an error, but look at it: `kubectl get ingress -n beanie`. The ADDRESS column stays empty, because the Ingress is only a note and nothing reads it yet. Part 4 installs the program that does.
 
 ---
 
 ## Part 4 - One front door
 
-You do not want five load balancers (one per service) and you do not want the pods on the internet. You want **one** load balancer in front of an **ingress controller**, and a rule that says which paths go where.
+You do not want five load balancers (one per service) and you do not want the pods on the internet. You want **one** load balancer and a rule that says which paths go where. In Kubernetes that rule is an **Ingress**, and a program called an **ingress controller** reads it and builds the load balancer.
+
+On EKS the standard choice is the **AWS Load Balancer Controller**: it watches Ingress objects and asks AWS to build an **Application Load Balancer** (ALB) for them. (The community `ingress-nginx` controller you will see in older tutorials was retired in March 2026: no more fixes. Know it, do not start with it.)
+
+The controller is just a pod, but it has to **create load balancers in your AWS account**. Which permission does it use, and where does the pod get it from? Not from keys in a file. You will connect the cluster to IAM so that one Kubernetes service account is allowed to assume one IAM role. This is called **IRSA** (IAM Roles for Service Accounts).
+
+1. **Let IAM trust the cluster.** Create the cluster's OIDC identity provider:
 
 ```bash
-helm repo add ingress-nginx https://kubernetes.github.io/ingress-nginx
-helm repo update
-helm install ingress-nginx ingress-nginx/ingress-nginx -n ingress-nginx --create-namespace \
-  --set controller.service.annotations."service\.beta\.kubernetes\.io/aws-load-balancer-type"=nlb
-kubectl get svc -n ingress-nginx -w
+eksctl utils associate-iam-oidc-provider --cluster beanie-eks-<handle> --region us-east-1 --approve
 ```
 
-After a minute the controller's Service gets an `EXTERNAL-IP` that is a long AWS DNS name. That is a **Network Load Balancer** that Kubernetes asked AWS to create. Find it in the EC2 console (Load Balancers) and look at its tags.
+2. **The permissions.** The controller's authors publish the IAM policy it needs, pinned to the version you will install. Download it and **read it** before you create anything:
 
-Now write `k8s/ingress.yaml`: class `nginx`, **path `/api` only**, to the Service `gateway` on port 8000. Do not route `/`: the gateway also serves `/metrics`, `/docs` and `/chaos`, and none of them belongs on the internet.
+```bash
+curl -o iam_policy.json https://raw.githubusercontent.com/kubernetes-sigs/aws-load-balancer-controller/v3.6.3/docs/install/iam_policy.json
+aws iam create-policy --policy-name AWSLoadBalancerControllerIAMPolicy-<handle> \
+  --policy-document file://iam_policy.json \
+  --tags Key=lab,Value=eks-beanie-public Key=student,Value=<handle>
+```
+
+3. **The role and the service account.** One command creates the IAM role (trusted only by that service account of your cluster), attaches your policy to it, and creates the Kubernetes service account with the role's ARN written on it:
+
+```bash
+eksctl create iamserviceaccount --cluster beanie-eks-<handle> --region us-east-1 \
+  --namespace kube-system --name aws-load-balancer-controller \
+  --role-name beanie-lbc-<handle> \
+  --attach-policy-arn arn:aws:iam::<account id>:policy/AWSLoadBalancerControllerIAMPolicy-<handle> \
+  --approve
+kubectl describe sa aws-load-balancer-controller -n kube-system | grep -i role
+```
+
+4. **Install the controller** with Helm, pinned to the version of the policy you read, and tell it which cluster and VPC it works for (`aws eks describe-cluster --name beanie-eks-<handle> --query cluster.resourcesVpcConfig.vpcId --output text`):
+
+```bash
+helm repo add eks https://aws.github.io/eks-charts
+helm repo update
+helm install aws-load-balancer-controller eks/aws-load-balancer-controller -n kube-system --version 3.6.3 \
+  --set clusterName=beanie-eks-<handle> --set region=us-east-1 --set vpcId=<vpc id> \
+  --set serviceAccount.create=false --set serviceAccount.name=aws-load-balancer-controller
+kubectl get deployment -n kube-system aws-load-balancer-controller
+```
+
+> **Think** Look inside `iam_policy.json` for the statements that allow `elasticloadbalancing:DeleteLoadBalancer` and `ec2:DeleteSecurityGroup`. They carry a **condition on a tag**. What does that condition stop this controller from doing to load balancers it did not create?
+
+Now write `k8s/ingress.yaml`. Everything the controller needs to know is in **annotations** on the Ingress (read the controller's annotation list in its documentation; the TODO in the file names what to decide):
+
+- `ingressClassName: alb`, **path `/api` only** (type `Prefix`), to the Service `gateway` on port 8000. Do not route `/`: the gateway also serves `/metrics`, `/docs` and `/chaos`, and none of them belongs on the internet.
+- The load balancer must be **internet-facing**, send traffic **straight to the pod IPs** (`target-type: ip`), and check health on the gateway's `/healthz` (the default path `/` is not healthy on this service).
+- The load balancer must be **tagged** `lab = eks-beanie-public` and `student = <handle>`, like everything else you create.
 
 ```bash
 kubectl apply -k k8s/
+kubectl get ingress -n beanie -w
+```
+
+After two or three minutes the ADDRESS column shows a long AWS DNS name: an **Application Load Balancer** that the controller asked AWS to create. Find it in the EC2 console (Load Balancers), then its listener, its rule for `/api` and its target group. Then:
+
+```bash
 curl -i http://<load balancer name>/api/menu
 curl -i http://<load balancer name>/metrics
 ```
 
-Menu: 200. Metrics: 404 from NGINX. DNS and the load balancer's health checks need two or three minutes; be patient before you debug.
+Menu: 200. Metrics: 404 from the load balancer itself. DNS and the health checks need two or three minutes; be patient before you debug.
 
-> **Think** Count every hop between your terminal and a gateway pod: DNS, the NLB, a node, the NGINX pod, the Service, the pod. Which of them did AWS create, which did Kubernetes configure, which did you write?
+> **Think** Count every hop between your terminal and a gateway pod: DNS, the ALB, the pod IP. There is no node and no proxy pod in the middle. Which of the hops did AWS create, which did Kubernetes configure, which did you write? What did you give up by choosing `target-type: ip`, and what did you win?
 
 ---
 
@@ -149,7 +192,7 @@ Then run the checker:
 
 It reads the cluster, node group, VPC, ECR repository, Deployments, Ingress and load balancer from AWS and Kubernetes (it builds its own kubeconfig), and uses the public URL. Fix what is red and run it again until it ends with **ALL CHECKS PASSED**. **Paste the output into `SUBMISSION.md` before you tear down**: after teardown nothing can be verified.
 
-> **Stuck?** `exec format error` in a pod: arm64 image (rebuild with `--platform linux/amd64`). `ImagePullBackOff` with `no basic auth credentials`: wrong account or region in the image name. Nodes `NotReady` for minutes: wait, or check the node group stack events. Ingress rejected with `no endpoints available for service "ingress-nginx-controller-admission"`: the controller is not ready yet. The load balancer name does not resolve: wait; the NLB takes 2 to 3 minutes. `curl` hangs: the target group has no healthy targets yet (EC2 console > Target Groups).
+> **Stuck?** `exec format error` in a pod: arm64 image (rebuild with `--platform linux/amd64`). `ImagePullBackOff` with `no basic auth credentials`: wrong account or region in the image name. Nodes `NotReady` for minutes: wait, or check the node group stack events. The Ingress has no ADDRESS after five minutes: read the controller's log (`kubectl logs -n kube-system deployment/aws-load-balancer-controller`); `AccessDenied` means the role or the service account annotation is wrong, `couldn't auto-discover subnets` means the public subnets lack the `kubernetes.io/role/elb` tag. The load balancer name does not resolve: wait; an ALB takes 2 to 3 minutes. `curl` answers 503 or hangs: the target group has no healthy targets yet (EC2 console > Target Groups), usually a wrong health check path.
 
 ---
 
@@ -160,7 +203,7 @@ It reads the cluster, node group, VPC, ECR repository, Deployments, Ingress and 
 ./verify-teardown.sh
 ```
 
-`teardown.sh` does it in the order that works: remove the ingress controller (its load balancer disappears), delete the namespaces (volumes), wait until no load balancer of the cluster is left, run `eksctl delete cluster` (node group, cluster, VPC, stacks), then delete the ECR repository. It takes 10 to 15 minutes.
+`teardown.sh` does it in the order that works: delete the Ingress **while the controller still runs** (the controller deletes the load balancer), then remove the controller, delete the namespaces (volumes), wait until no load balancer of the cluster is left, run `eksctl delete cluster` (node group, cluster, VPC, the IRSA role and OIDC provider, stacks), then delete your IAM policy and the ECR repository. It takes 10 to 15 minutes.
 
 > **Think** What would have happened if you had run `eksctl delete cluster` first? (Try to answer, then look up what stops CloudFormation from deleting a VPC that still contains a load balancer's network interfaces.)
 
@@ -168,8 +211,10 @@ It reads the cluster, node group, VPC, ECR repository, Deployments, Ingress and 
 
 ## Level up (optional)
 
-- Add an `OIDC` provider (`iam.withOIDC: true`) and read about IRSA: how would a pod get AWS permissions without keys on the node?
-- Install the AWS Load Balancer Controller and replace NGINX with an ALB-backed Ingress. What do you gain (WAF, ACM certificates) and what do you pay for (one ALB per Ingress group)?
+- Put `iam.withOIDC: true` in `cluster.yaml` so the cluster is born with its OIDC provider. Which step of Part 4 disappears?
+- Install `ingress-nginx` next to the AWS controller with its own Ingress class and compare the two load balancers it creates (a Network Load Balancer in front of NGINX pods). Why is it harder to justify in 2026?
+- Add `alb.ingress.kubernetes.io/group.name` to two Ingresses. What do you gain (one ALB for many Ingresses) and what do you pay for?
+- Attach AWS WAF to the ALB. Which request would you block first?
 - Add TLS: request an ACM certificate (or use cert-manager) and serve HTTPS.
 - Install the EBS CSI driver add-on and run the PostgreSQL StatefulSet from the previous lab on gp3 volumes. Why do volumes appear in `verify-teardown.sh`?
 
@@ -180,7 +225,7 @@ Resources left behind cost money, keep doors open and pollute the next lab. Remo
 
 Do this **last**, after you have pasted your `verify` output into `SUBMISSION.md` (once you tear down, the lab can no longer be verified).
 
-1. Run `./teardown.sh`. It removes the ingress controller first (so its load balancer goes), then runs `eksctl delete cluster`, then deletes the ECR repository. It takes 10 to 15 minutes. Do not close the terminal before it finishes.
+1. Run `./teardown.sh`. It deletes the Ingress while the controller still runs (so the load balancer goes), removes the controller, runs `eksctl delete cluster`, then deletes your IAM policy and the ECR repository. It takes 10 to 15 minutes. Do not close the terminal before it finishes.
 
 Then run the proof:
 
@@ -208,9 +253,10 @@ Answer the questions in `SUBMISSION.md` in **your fork** (paste output in code b
 2. What did `eksctl create cluster` build for you? List the CloudFormation stacks it created and the AWS resources inside the first one. Who runs the control plane, and who patches the nodes?
 3. Paste `docker push` output or `aws ecr describe-images`. How do the nodes get permission to pull from ECR, and what would break if the repository were in another account?
 4. Paste `kubectl kustomize k8s/`. Why use `images:` in kustomize instead of editing the image name in five files?
-5. Paste `kubectl get ingress,svc -n ingress-nginx` and `curl -i http://<load balancer>/api/menu`. Count the hops from the internet to a gateway pod, and say which of them is a real AWS load balancer.
-6. Why is the `gateway` Service of type ClusterIP while the ingress controller has a LoadBalancer? What does it cost to give every service its own load balancer?
-7. Teardown order matters: what happens if you delete the cluster before the ingress controller? Paste the output of `./verify-teardown.sh`.
-8. Paste the output of `./verify.sh`. It must end with **ALL CHECKS PASSED**.
-9. **Tear down.** Paste the output of `./verify-teardown.sh`. It must end with **TEARDOWN VERIFIED**.
+5. Paste `kubectl describe sa aws-load-balancer-controller -n kube-system` and the statement of the controller IAM policy that allows deleting a load balancer. How does the pod get its AWS permissions without any key, and what does the tag condition on that statement stop the controller from doing?
+6. Paste `kubectl get ingress -n beanie` and `curl -i http://<load balancer>/api/menu`. Count the hops from the internet to a gateway pod, and say which of them is a real AWS load balancer and what you gave up by choosing `target-type: ip`.
+7. Why is the `gateway` Service of type ClusterIP when the Ingress still ends up with a public load balancer? What does it cost to give every service its own load balancer?
+8. Teardown order matters: what happens if you uninstall the controller before you delete the Ingress, or delete the cluster before either? Paste the output of `./verify-teardown.sh`.
+9. Paste the output of `./verify.sh`. It must end with **ALL CHECKS PASSED**.
+10. **Tear down.** Paste the output of `./verify-teardown.sh`. It must end with **TEARDOWN VERIFIED**.
 <!-- submission:end -->
