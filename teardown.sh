@@ -33,6 +33,10 @@ for attempt in 1 2 3; do
   E=$(aws ec2 describe-vpc-endpoints --region $R --filters Name=vpc-id,Values=$VPC --query 'VpcEndpoints[].VpcEndpointId' --output text)
   [ -n "$E" ] && { echo "deleting VPC endpoint(s) $E and trying again"; aws ec2 delete-vpc-endpoints --region $R --vpc-endpoint-ids $E >/dev/null
     for _ in $(seq 1 40); do [ -z "$(aws ec2 describe-vpc-endpoints --region $R --filters Name=vpc-id,Values=$VPC --query 'VpcEndpoints[?State!=`deleted`].VpcEndpointId' --output text)" ] && break; sleep 10; done; }
+  # leftovers that block the VPC delete: network interfaces nobody uses any more, and the security group EKS made for the cluster
+  [ -z "$VPC" ] || [ "$VPC" = None ] || {
+    for eni in $(aws ec2 describe-network-interfaces --region $R --filters Name=vpc-id,Values=$VPC Name=status,Values=available --query 'NetworkInterfaces[].NetworkInterfaceId' --output text); do aws ec2 delete-network-interface --region $R --network-interface-id $eni >/dev/null 2>&1; done
+    for sg in $(aws ec2 describe-security-groups --region $R --filters Name=vpc-id,Values=$VPC --query "SecurityGroups[?GroupName!='default'].GroupId" --output text); do aws ec2 delete-security-group --region $R --group-id $sg >/dev/null 2>&1; done; }
   for st in $failed; do aws cloudformation delete-stack --region $R --stack-name $st; aws cloudformation wait stack-delete-complete --region $R --stack-name $st; done
 done
 # 3. what you created in IAM for the controller (the role goes with the eksctl stack; the policy and the OIDC provider are checked here)

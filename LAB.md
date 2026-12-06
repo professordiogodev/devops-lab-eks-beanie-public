@@ -21,7 +21,7 @@ Read the price list twice, because the second thing that makes this lab differen
 > - Install the **AWS Load Balancer Controller** with Helm, give it AWS permissions through IRSA (no keys), and publish **only the public API** through an Ingress that becomes an Application Load Balancer
 > - Place an order from the internet, then tear everything down in the right order and prove it
 
-**Time:** 180-210 min (cluster creation alone is 15 min, deletion 10-15) | **Cost:** about 1 to 2 US dollars if you finish and tear down the same day | **You need:** an AWS administrator user, the AWS CLI v2, `eksctl`, `kubectl`, `helm`, Docker, git, curl and a terminal. Everything uses `us-east-1`.
+**Time:** 140-170 min (cluster creation is 15 min and deletion 10-15, and you do other parts while they run) | **Cost:** about 1 to 2 US dollars if you finish and tear down the same day | **You need:** an AWS administrator user, the AWS CLI v2, `eksctl`, `kubectl`, `helm`, Docker, git, curl and a terminal. Everything uses `us-east-1`.
 
 ---
 
@@ -49,13 +49,48 @@ eksctl create cluster -f cluster.yaml --dry-run
 
 Two lines decide most of the bill: the **node group** and the **NAT gateway**. By default `eksctl` builds a VPC with private subnets and a NAT gateway so that nodes have no public address. A NAT gateway costs about 4.5 cents an hour plus data, as much as a node. For this lab you disable it and let the nodes live in public subnets (they still sit behind security groups). In production you would keep the NAT and the private subnets.
 
+<details>
+<summary>Show the shape of <code>cluster.yaml</code></summary>
+
+```yaml
+apiVersion: eksctl.io/v1alpha5
+kind: ClusterConfig
+
+metadata:
+  name: beanie-eks-<handle>
+  region: us-east-1
+  tags:
+    lab: eks-beanie-public
+    student: <handle>
+
+vpc:
+  nat:
+    gateway: Disable          # no NAT gateway: nodes use public subnets in this lab
+
+managedNodeGroups:
+  - name: workers
+    instanceType: t3.medium
+    desiredCapacity: 2
+    minSize: 2
+    maxSize: 3
+    volumeSize: 20
+    tags:
+      lab: eks-beanie-public
+      student: <handle>
+```
+
+</details>
+
 When the dry run looks right:
 
 ```bash
 eksctl create cluster -f cluster.yaml
 ```
 
-This takes about 15 minutes. While it runs, open the CloudFormation console: `eksctl` creates **two stacks**, one for the cluster and its network and one for the node group. Read the resources in them.
+> [!TIP]
+> **Do not stare at it.** The command takes about 15 minutes and keeps your terminal busy. Open a **second terminal** and do **Part 2 (the image in ECR)** while the cluster builds: it needs no cluster. Part 3's `kubectl` commands need the cluster, so they wait.
+
+While it runs, open the CloudFormation console: `eksctl` creates **two stacks**, one for the cluster and its network and one for the node group. Read the resources in them.
 
 ```bash
 kubectl get nodes -o wide
@@ -87,7 +122,26 @@ The `--platform linux/amd64` matters: on an Apple-silicon Mac Docker builds an a
 
 ## Part 3 - Deploy with kustomize
 
-Write `k8s/kustomization.yaml` (see its comments). Before you apply anything, **look at what you are about to apply**:
+Write `k8s/kustomization.yaml` (see its comments).
+
+<details>
+<summary>Show the shape of the kustomization</summary>
+
+```yaml
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - base/               # the folder, which has its own kustomization.yaml
+  - ingress.yaml
+images:
+  - name: beanie        # the image name the base manifests use
+    newName: <account id>.dkr.ecr.us-east-1.amazonaws.com/beanie-eks-<handle>
+    newTag: "0.1.0"
+```
+
+</details>
+
+Before you apply anything, **look at what you are about to apply**:
 
 ```bash
 kubectl kustomize k8s/ | grep image:
@@ -151,7 +205,41 @@ kubectl get deployment -n kube-system aws-load-balancer-controller
 
 > **Think** Look inside `iam_policy.json` for the statements that allow `elasticloadbalancing:DeleteLoadBalancer` and `ec2:DeleteSecurityGroup`. They carry a **condition on a tag**. What does that condition stop this controller from doing to load balancers it did not create?
 
-Now write `k8s/ingress.yaml`. Everything the controller needs to know is in **annotations** on the Ingress (read the controller's annotation list in its documentation; the TODO in the file names what to decide):
+Now write `k8s/ingress.yaml`.
+
+<details>
+<summary>Show the skeleton of an Ingress and the names of the annotations</summary>
+
+An Ingress is an ordinary Kubernetes object. The AWS controller reads its settings from annotations whose names start with `alb.ingress.kubernetes.io/`:
+
+```yaml
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: beanie
+  namespace: beanie
+  annotations:
+    alb.ingress.kubernetes.io/scheme: internet-facing        # reachable from the internet
+    alb.ingress.kubernetes.io/target-type: ip                # straight to the pod IPs
+    # alb.ingress.kubernetes.io/healthcheck-path: ...        # yours
+    # alb.ingress.kubernetes.io/tags: key=value,key=value    # yours (lab and student)
+spec:
+  ingressClassName: alb
+  rules:
+    - http:
+        paths:
+          - path: /api
+            pathType: Prefix
+            backend:
+              service:
+                name: gateway
+                port:
+                  number: 8000
+```
+
+</details>
+
+Everything the controller needs to know is in **annotations** on the Ingress (read the controller's annotation list in its documentation; the TODO in the file names what to decide):
 
 - `ingressClassName: alb`, **path `/api` only** (type `Prefix`), to the Service `gateway` on port 8000. Do not route `/`: the gateway also serves `/metrics`, `/docs` and `/chaos`, and none of them belongs on the internet.
 - The load balancer must be **internet-facing**, send traffic **straight to the pod IPs** (`target-type: ip`), and check health on the gateway's `/healthz` (the default path `/` is not healthy on this service).
@@ -202,6 +290,9 @@ It reads the cluster, node group, VPC, ECR repository, Deployments, Ingress and 
 ./teardown.sh
 ./verify-teardown.sh
 ```
+
+> [!TIP]
+> Start `./teardown.sh` and **use the 10 to 15 minutes** it takes to fill in your answers in `SUBMISSION.md`. Do not close the terminal before `./verify-teardown.sh` says `TEARDOWN VERIFIED`.
 
 `teardown.sh` does it in the order that works: delete the Ingress **while the controller still runs** (the controller deletes the load balancer), then remove the controller, delete the namespaces (volumes), wait until no load balancer of the cluster is left, run `eksctl delete cluster` (node group, cluster, VPC, the IRSA role and OIDC provider, stacks), then delete your IAM policy and the ECR repository. It takes 10 to 15 minutes.
 
