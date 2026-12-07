@@ -33,6 +33,8 @@ Fork this repository, clone your fork and run:
 ./setup.sh
 ```
 
+Run it **without** `sudo`.
+
 It checks your tools and AWS login, clones Beanie into `beanie/` and prints the names to use (cluster `beanie-eks-<handle>`, ECR repository `beanie-eks-<handle>`). Everyone on the course shares one AWS account, so every name and tag carries **your handle** (your IAM user name, shortened; `setup.sh` prints it). Wherever this page says `<handle>`, use that word, and never touch a resource that carries someone else's. **It creates nothing in AWS.** Read `Dockerfile` (it is the same image as in the Kubernetes labs) and the manifests in `k8s/base/`: they are complete and have no ingress; the image is just called `beanie`.
 
 > **Think** The cost clock starts in Part 1. Write down the time now. At the end of the lab, compare it with the time you finish teardown.

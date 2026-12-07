@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Checks your tools and your AWS login, and gets Beanie. Creates nothing in AWS. Run: ./setup.sh
 set -u
+if [ "$(id -u)" -eq 0 ] && [ -n "${SUDO_USER:-}" ]; then echo "Run this without sudo: ./setup.sh (with sudo, the files it creates belong to root). If Docker says permission denied: sudo usermod -aG docker \$USER, then log in again." >&2; exit 1; fi
 cd "$(dirname "$0")"
 bad=0
 for c in aws eksctl kubectl helm docker git curl python3; do command -v "$c" >/dev/null || { echo "MISSING: $c"; bad=1; }; done
