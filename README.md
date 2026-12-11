@@ -6,6 +6,9 @@
 | **Cost** | about 1 to 2 US dollars if you finish and tear down the same day (control plane $0.10/hour, two nodes, one load balancer) |
 | **You need** | An AWS administrator user, the AWS CLI v2, eksctl, kubectl, helm, Docker, git, curl and a terminal |
 
+> [!TIP]
+> **Read this the day before:** [`before.pdf`](before.pdf) is one page with the problem, the steps, the key ideas and the traps of this lab. It takes five minutes.
+
 ## How this lab works
 
 1. **Fork** this repository to your own GitHub account (button at the top right).
@@ -22,7 +25,7 @@
 
 ## 🎬 The situation
 
-<p align="center"><img src="assets/gifs/situation.gif?v=890f8513" width="300" alt="A load balancer owned by Kubernetes that must be removed before the cluster"></p>
+<p align="center"><img src="assets/gifs/situation.gif?v=24423515" width="300" alt="A load balancer owned by Kubernetes that must be removed before the cluster"></p>
 
 ```text
 PRICE LIST - Beanie on Amazon EKS
