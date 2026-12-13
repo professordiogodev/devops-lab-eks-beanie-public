@@ -138,7 +138,7 @@ kubectl get pods -A
 The nodes cannot pull an image from your laptop. Create a private repository with scanning on push, tag it `lab=eks-beanie-public` and `student=<handle>`, and push the image.
 
 ```bash
-aws ecr create-repository --repository-name beanie-eks-<handle> --image-scanning-configuration scanOnPush=true \
+aws ecr create-repository --region us-east-1 --repository-name beanie-eks-<handle> --image-scanning-configuration scanOnPush=true \
   --tags Key=lab,Value=eks-beanie-public Key=student,Value=<handle>
 aws ecr get-login-password --region us-east-1 | docker login --username AWS --password-stdin <account>.dkr.ecr.us-east-1.amazonaws.com
 docker build --platform linux/amd64 -t beanie:0.1.0 .
@@ -225,7 +225,7 @@ eksctl create iamserviceaccount --cluster beanie-eks-<handle> --region us-east-1
 kubectl describe sa aws-load-balancer-controller -n kube-system | grep -i role
 ```
 
-4. **Install the controller** with Helm, pinned to the version of the policy you read, and tell it which cluster and VPC it works for (`aws eks describe-cluster --name beanie-eks-<handle> --query cluster.resourcesVpcConfig.vpcId --output text`):
+4. **Install the controller** with Helm, pinned to the version of the policy you read, and tell it which cluster and VPC it works for (`aws eks describe-cluster --region us-east-1 --name beanie-eks-<handle> --query cluster.resourcesVpcConfig.vpcId --output text`):
 
 ```bash
 helm repo add eks https://aws.github.io/eks-charts
